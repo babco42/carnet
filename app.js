@@ -1,6 +1,6 @@
 // Mon suivi santé pour iPhone : affiche le fichier « Pour iPhone.json » préparé par le programme du PC.
 // Le PC dépose ce fichier en ligne, chiffré. L'application le reprend à chaque ouverture et le déchiffre ici, avec le code de liaison.
-// Rien n'est envoyé depuis ce téléphone, sauf les dates d'immunoglobuline vers Google Agenda, à la demande. Rien n'est recalculé, sauf le choix du jour affiché.
+// Rien n'est envoyé depuis ce téléphone, sauf les dates d'immunoglobuline vers Google Agenda, à la demande. Cet agenda est relu à l'ouverture. Rien n'est recalculé, sauf le choix du jour affiché.
 'use strict';
 const CLE = 'suivi-sante', LIEN = 'suivi-liaison';
 const DEPOT = 'https://raw.githubusercontent.com/babco42/carnet-donnees/main/', SOURCE = DEPOT + 'donnees.txt';
@@ -82,19 +82,38 @@ if (notes.ig.some(x => !x.type)) { notes.ig = notes.ig.flatMap(x => x.type ? [x]
 const onglets = p => notes.igMasque ? null : E('div', 'onglets', [['rdv', 'Rendez-vous'], ['ig', 'Immunoglobuline']].map(([id, t]) => { const b = E('button', '', t); b.type = 'button'; if (id === p) b.setAttribute('aria-current', 'true'); b.onclick = () => voir(id); return b; }));
 const nomMois = m => { const t = dit(date(m + '-01'), { month: 'long', year: 'numeric' }); return t[0].toUpperCase() + t.slice(1); };
 let retire = null, igAvis = '', envoi = false;
+// Google Agenda sert de liste commune avec le PC. Une date est désignée par son type et son jour.
+const cleIg = x => x.type + '|' + x.date, dedans = (l, x) => l.some(y => cleIg(y) === cleIg(x));
 // Une date passée n'est oubliée ici qu'une fois arrivée dans Google Agenda.
 function purger() {
   const a = iso(new Date()), la = notes.envoye || [], n = notes.ig.length + la.length;
-  notes.ig = notes.ig.filter(x => x.date >= a || !la.some(y => y.id === x.id)); notes.envoye = la.filter(x => x.date >= a);
+  notes.ig = notes.ig.filter(x => x.date >= a || !dedans(la, x)); notes.envoye = la.filter(x => x.date >= a);
   if (notes.ig.length + notes.envoye.length !== n) ecrire(NOTES, notes);
 }
-// Ce qui diffère entre cette liste et le dernier envoi à Google Agenda.
+// Ce qui diffère entre cette liste et le dernier état connu de Google Agenda.
 function aEnvoyer() {
-  const la = notes.envoye || []; return { ajouter: notes.ig.filter(x => !la.some(y => y.id === x.id)).sort(ordre), retirer: la.filter(y => !notes.ig.some(x => x.id === y.id)).sort(ordre) };
+  const la = notes.envoye || []; return { ajouter: notes.ig.filter(x => !dedans(la, x)).sort(ordre), retirer: la.filter(y => !dedans(notes.ig, y)).sort(ordre) };
+}
+// Reprend l'agenda sans perdre ce qui a été ajouté ou supprimé ici et pas encore envoyé. Vrai si quelque chose a changé.
+function fusionner(agenda) {
+  purger(); const { ajouter, retirer } = aEnvoyer(), avant = JSON.stringify([notes.ig.map(cleIg).sort(), (notes.envoye || []).map(cleIg).sort()]);
+  const propre = agenda.map(x => notes.ig.find(y => cleIg(y) === cleIg(x)) || evt(x.type, x.date));
+  notes.ig = [...propre.filter(x => !dedans(retirer, x)), ...ajouter.filter(x => !dedans(propre, x))]; notes.envoye = propre.map(x => ({ ...x }));
+  const change = avant !== JSON.stringify([notes.ig.map(cleIg).sort(), notes.envoye.map(cleIg).sort()]); if (change) { retire = null; ecrire(NOTES, notes); } return change;
+}
+let luGoogle = 0, lecture = false;
+async function lireGoogle() {
+  if (!notes.google || notes.igMasque || envoi || lecture || Date.now() - luGoogle < 60000) return; lecture = true; const debut = luGoogle;
+  try {
+    const x = await google(notes.google, { lire: true }), a = iso(new Date());
+    const l = Array.isArray(x.dates) && x.dates.filter(d => Object.hasOwn(TYPES, d.type) && /^\d{4}-\d\d-\d\d$/.test(d.date) && d.date >= a);
+    if (l && !envoi && luGoogle === debut) { luGoogle = Date.now(); if (fusionner(l) && page === 'ig' && !occupe()) voir('ig', true); }   // un envoi entre-temps rend cette lecture périmée
+  } catch (e) {}   // sans Internet : la dernière liste connue reste affichée
+  lecture = false;
 }
 const ligneIg = x => TYPES[x.type].toLowerCase() + ', ' + dit(date(x.date), { day: 'numeric', month: 'long' });
 function pageIg() {
-  purger();
+  purger(); lireGoogle();
   const a = iso(new Date()), redessine = () => { if (!ecrire(NOTES, notes)) igAvis = 'Ce téléphone refuse de garder ces dates.'; voir('ig', true); };
   const liste = [...notes.ig].sort(ordre), venir = liste.filter(x => x.date >= a);
   const carte = x => { const b = E('button', 'croix', '✕'); b.type = 'button'; b.setAttribute('aria-label', 'Supprimer : ' + ligneIg(x)); b.onclick = () => { notes.ig = notes.ig.filter(y => y !== x); retire = x; igAvis = ''; redessine(); };
@@ -142,17 +161,17 @@ function agenda() {
   return S('attention', E('h2', '', 'Google Agenda'), ajouter.map(x => P('Ajouter : ' + ligneIg(x))), retirer.map(x => P('Retirer : ' + ligneIg(x))), P(agAvis, 'orange'), bouton(envoi ? 'Envoi en cours…' : 'Envoyer dans Google Agenda', 'v', envoyer));
 }
 async function google(lien, contenu) {
-  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus');
+  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus'); return x;
 }
 // Seuls partent les changements affichés, et seulement quand l'utilisateur touche le bouton.
 async function envoyer() {
   if (envoi) return; envoi = true; agAvis = ''; voir('ig', true); const { ajouter, retirer } = aEnvoyer();
-  try { await google(notes.google, { ajouter, retirer }); notes.envoye = [...(notes.envoye || []).filter(y => !retirer.includes(y)), ...ajouter.map(x => ({ ...x }))]; ecrire(NOTES, notes); }
+  try { await google(notes.google, { ajouter, retirer }); notes.envoye = [...(notes.envoye || []).filter(y => !dedans(retirer, y)), ...ajouter.map(x => ({ ...x }))]; luGoogle = Date.now(); ecrire(NOTES, notes); }
   catch (e) { agAvis = navigator.onLine ? 'Google Agenda n\'a pas répondu. Rien n\'est perdu, réessayez plus tard.' : 'Pas de connexion Internet. Réessayez plus tard.'; }
   envoi = false; if (page === 'ig' && !occupe()) voir('ig', true);
 }
 function reglageGoogle() {
-  if (notes.google) return S('', E('h2', '', 'Google Agenda'), P('Relié. Les dates partent quand vous touchez « Envoyer », dans Immunoglobuline.'), bouton('Couper la liaison', 'r', () => { delete notes.google; notes.envoye = []; ecrire(NOTES, notes); voir('pc', true); }));
+  if (notes.google) return S('', E('h2', '', 'Google Agenda'), P('Relié. Vos dates d\'immunoglobuline sont partagées avec le PC. Elles partent quand vous touchez « Envoyer ».'), bouton('Couper la liaison', 'r', () => { delete notes.google; notes.envoye = []; ecrire(NOTES, notes); voir('pc', true); }));
   const c = E('input', 'date'), l = E('label', '', 'Lien donné par Google'), info = P(' ', 'orange'); c.type = 'text'; c.id = l.htmlFor = 'lien-google'; c.value = saisiG; c.autocomplete = 'off'; c.spellcheck = false; c.setAttribute('autocapitalize', 'none'); c.setAttribute('autocorrect', 'off'); c.placeholder = 'https://script.google.com/…'; c.oninput = () => { saisiG = c.value; }; info.setAttribute('role', 'status');
   return S('', E('h2', '', 'Google Agenda'), P('Pour y copier vos dates d\'immunoglobuline.'), l, c, info, bouton('Relier à Google', '', async () => {
     const x = c.value.trim(); if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/.test(x)) { info.textContent = 'Ce lien n\'est pas le bon. Il commence par https://script.google.com et finit par /exec.'; return; }
@@ -410,9 +429,9 @@ document.addEventListener('touchend', e => {
   if (occupe()) document.activeElement.blur(); avis = ''; voir(p[0]); const z = $('page'); z.className = ''; void z.offsetWidth; z.className = dx < 0 ? 'de-droite' : 'de-gauche';
 }, { passive: true });
 
-D = lire(); voir('jour'); if (code) miseAJour(false); else recevoirDocs();
+D = lire(); voir('jour'); lireGoogle(); if (code) miseAJour(false); else recevoirDocs();
 let vu = iso(new Date());   // au réveil du téléphone, passer au bon jour
-document.addEventListener('visibilitychange', () => { const a = iso(new Date()); if (document.hidden) return; if (a !== vu) { vu = a; if (page !== 'lecture' && !occupe()) voir(page, true); } miseAJour(false); });
+document.addEventListener('visibilitychange', () => { const a = iso(new Date()); if (document.hidden) return; if (a !== vu) { vu = a; if (page !== 'lecture' && !occupe()) voir(page, true); } miseAJour(false); lireGoogle(); });
 if ('serviceWorker' in navigator) {
   const avait = !!navigator.serviceWorker.controller; let fait = false;   // nouvelle version de l'application : la montrer tout de suite, sauf pendant une saisie
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (avait && !fait && !saisi && !occupe()) { fait = true; if (page !== 'lecture') location.reload(); } });
