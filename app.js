@@ -90,8 +90,7 @@ function purger() {
 }
 // Ce qui diffère entre cette liste et le dernier envoi à Google Agenda.
 function aEnvoyer() {
-  const la = notes.envoye || []; const a = iso(new Date()), plein = x => ({ ...x, ...qui(x.type) }), change = x => { const y = la.find(y => y.id === x.id), q = qui(x.type); return y && x.date >= a && ((y.nom || '') !== q.nom || (y.tel || '') !== q.tel); };
-  return { ajouter: notes.ig.filter(x => !la.some(y => y.id === x.id)).sort(ordre).map(plein), modifier: notes.ig.filter(change).sort(ordre).map(plein), retirer: la.filter(y => !notes.ig.some(x => x.id === y.id)).sort(ordre) };
+  const la = notes.envoye || []; return { ajouter: notes.ig.filter(x => !la.some(y => y.id === x.id)).sort(ordre), retirer: la.filter(y => !notes.ig.some(x => x.id === y.id)).sort(ordre) };
 }
 const ligneIg = x => TYPES[x.type].toLowerCase() + ', ' + dit(date(x.date), { day: 'numeric', month: 'long' });
 function pageIg() {
@@ -99,7 +98,7 @@ function pageIg() {
   const a = iso(new Date()), redessine = () => { if (!ecrire(NOTES, notes)) igAvis = 'Ce téléphone refuse de garder ces dates.'; voir('ig', true); };
   const liste = [...notes.ig].sort(ordre), venir = liste.filter(x => x.date >= a);
   const carte = x => { const b = E('button', 'croix', '✕'); b.type = 'button'; b.setAttribute('aria-label', 'Supprimer : ' + ligneIg(x)); b.onclick = () => { notes.ig = notes.ig.filter(y => y !== x); retire = x; igAvis = ''; redessine(); };
-    return E('div', 'evt ' + x.type, E('div', '', E('b', '', long(x.date)), P(TYPES[x.type] + (qui(x.type).nom ? ', ' + qui(x.type).nom : '')), dans(x.date) && P(dans(x.date).replace(/^d/, 'D'), 'd')), b); };
+    return E('div', 'evt ' + x.type, E('div', '', E('b', '', long(x.date)), P(TYPES[x.type]), dans(x.date) && P(dans(x.date).replace(/^d/, 'D'), 'd')), b); };
   const saisie = (t, k) => { const i = E('input', 'date'), l = E('label', '', t); i.type = 'date'; i.id = l.htmlFor = 'ig-' + k; return [i, E('div', '', l, i)]; };
   const [li, lz] = saisie('Livraison', 'livraison'), [ii, iz] = saisie('Injection', 'injection'), info = P(igAvis || ' ', 'orange'); info.setAttribute('role', 'status'); igAvis = '';
   const ajouter = bouton('Ajouter', 'v', () => {
@@ -113,7 +112,7 @@ function pageIg() {
     ...(mois.length ? mois.map(m => E('div', 'mois', E('h2', '', nomMois(m)), venir.filter(x => x.date.startsWith(m)).map(carte))) : [P('Aucune date à venir.', 'd')]),
     S('', E('h2', '', 'Ajouter des dates'), E('div', 'deux', lz, iz), info, ajouter), contacts()];
 }
-// Prestataire (livraison) et intervenant (injection) : saisis dans Mon PC, repris sur chaque date et dans Google Agenda.
+// Prestataire (livraison) et intervenant (injection) : saisis dans Mon PC, affichés dans Contacts. Ils ne partent pas vers Google.
 // 0612345678 devient 06 12 34 56 78, et +33612345678 devient +33 6 12 34 56 78. Un autre numéro étranger reste tel quel.
 function numero(t) {
   const n = t.replace(/[^\d+]/g, ''), paires = x => x.replace(/(\d\d)(?=\d)/g, '$1 ');
@@ -139,20 +138,16 @@ function reglageContacts() {
 }
 let agAvis = '', saisiG = '';
 function agenda() {
-  if (!notes.google) return null; const { ajouter, modifier, retirer } = aEnvoyer(), nom = x => ligneIg(x) + (x.nom ? ', ' + x.nom : ''); if (!ajouter.length && !modifier.length && !retirer.length) return P('Google Agenda est à jour.', 'd');
-  return S('attention', E('h2', '', 'Google Agenda'), ajouter.map(x => P('Ajouter : ' + nom(x))), modifier.map(x => P('Mettre à jour : ' + nom(x))), retirer.map(x => P('Retirer : ' + ligneIg(x))), P(agAvis, 'orange'), bouton(envoi ? 'Envoi en cours…' : 'Envoyer dans Google Agenda', 'v', envoyer));
+  if (!notes.google) return null; const { ajouter, retirer } = aEnvoyer(); if (!ajouter.length && !retirer.length) return P('Google Agenda est à jour.', 'd');
+  return S('attention', E('h2', '', 'Google Agenda'), ajouter.map(x => P('Ajouter : ' + ligneIg(x))), retirer.map(x => P('Retirer : ' + ligneIg(x))), P(agAvis, 'orange'), bouton(envoi ? 'Envoi en cours…' : 'Envoyer dans Google Agenda', 'v', envoyer));
 }
 async function google(lien, contenu) {
-  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus'); return x;
+  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus');
 }
 // Seuls partent les changements affichés, et seulement quand l'utilisateur touche le bouton.
 async function envoyer() {
-  if (envoi) return; envoi = true; agAvis = ''; voir('ig', true); const { ajouter, modifier, retirer } = aEnvoyer();
-  try {
-    const faits = [...ajouter, ...modifier], x = await google(notes.google, { ajouter: faits, retirer });
-    if (!(x.version >= 2) && faits.some(y => y.nom || y.tel)) agAvis = 'Les dates sont parties, mais sans les contacts : le programme Google doit être mis à jour.';
-    else { notes.envoye = [...(notes.envoye || []).filter(y => !retirer.includes(y) && !faits.some(f => f.id === y.id)), ...faits]; ecrire(NOTES, notes); }
-  }
+  if (envoi) return; envoi = true; agAvis = ''; voir('ig', true); const { ajouter, retirer } = aEnvoyer();
+  try { await google(notes.google, { ajouter, retirer }); notes.envoye = [...(notes.envoye || []).filter(y => !retirer.includes(y)), ...ajouter.map(x => ({ ...x }))]; ecrire(NOTES, notes); }
   catch (e) { agAvis = navigator.onLine ? 'Google Agenda n\'a pas répondu. Rien n\'est perdu, réessayez plus tard.' : 'Pas de connexion Internet. Réessayez plus tard.'; }
   envoi = false; if (page === 'ig' && !occupe()) voir('ig', true);
 }
