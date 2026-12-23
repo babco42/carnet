@@ -112,7 +112,7 @@ function pageIg() {
     ...(mois.length ? mois.map(m => E('div', 'mois', E('h2', '', nomMois(m)), venir.filter(x => x.date.startsWith(m)).map(carte))) : [P('Aucune date à venir.', 'd')]),
     S('', E('h2', '', 'Ajouter des dates'), E('div', 'deux', lz, iz), info, ajouter), contacts()];
 }
-// Prestataire (livraison) et intervenant (injection) : saisis dans Mon PC, affichés dans Contacts. Ils ne partent pas vers Google.
+// Prestataire (livraison) et intervenant (injection) : saisis dans Réglages, affichés dans Contacts. Ils ne partent pas vers Google.
 // 0612345678 devient 06 12 34 56 78, et +33612345678 devient +33 6 12 34 56 78. Un autre numéro étranger reste tel quel.
 function numero(t) {
   const n = t.replace(/[^\d+]/g, ''), paires = x => x.replace(/(\d\d)(?=\d)/g, '$1 ');
@@ -123,7 +123,7 @@ const CONTACTS = { livraison: ['presta', 'Prestataire'], injection: ['inter', 'I
 const qui = type => { const c = notes[CONTACTS[type][0]] || {}; return { nom: (c.nom || '').trim(), tel: numero((c.tel || '').trim()) }; };
 function contacts() {
   const l = Object.keys(CONTACTS).map(t => ({ role: CONTACTS[t][1], ...qui(t) }));
-  if (!l.some(c => c.nom || c.tel)) return S('', E('h2', '', 'Contacts'), P('Prestataire et intervenant pas encore notés.', 'd'), bouton('Les noter dans Mon PC', '', () => { voir('pc'); $('presta-nom').scrollIntoView({ block: 'center' }); }));
+  if (!l.some(c => c.nom || c.tel)) return S('', E('h2', '', 'Contacts'), P('Prestataire et intervenant pas encore notés.', 'd'), bouton('Les noter dans Réglages', '', () => { voir('pc'); $('presta-nom').scrollIntoView({ block: 'center' }); }));
   return S('', E('h2', '', 'Contacts'), l.filter(c => c.nom || c.tel).map(c => { let a = null; const n = c.tel.replace(/[^\d+]/g, ''); if (n) { a = E('a', 'b appel', 'Appeler'); a.href = 'tel:' + n; a.setAttribute('aria-label', 'Appeler : ' + (c.nom || c.role)); }
     return E('div', 'ligne contact', E('div', '', P(c.role, 'd'), P(c.nom, 'fortexte'), P(c.tel)), a); }));
 }
@@ -349,7 +349,7 @@ const PAGES = {
     const zone = E('div', 'pages'), info = P('Ouverture du document…', 'd'); page = 'lecture'; dessiner(zone, info);
     return [bouton('Retour', '', () => voir('docs')), zone, info, bouton('Partager ou imprimer', '', partager)];
   }],
-  pc: ['Mon PC', () => code ? 'Mise à jour automatique' : 'Recevoir les données du programme', () => {
+  pc: ['Réglages', () => code ? 'Mise à jour automatique' : 'Recevoir les données du programme', () => {
     const f = E('input'); f.type = 'file'; f.id = 'fichier'; f.onchange = async () => { const x = f.files[0]; if (x) recevoir(await x.text(), false); };
     const l = E('label', 'b', 'Charger un fichier à la main'); l.htmlFor = 'fichier';
     const installe = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
@@ -384,7 +384,7 @@ let sur = false;   // effacement : un premier toucher demande confirmation
 function suivant() { const r = rdvAVenir()[0]; return [S('', P('Prochain rendez-vous', 'd'), E('h2', '', r ? long(r.date) + (r.heure ? ' à ' + heure(r.heure) : '') : 'Aucun noté'), r && dans(r.date) && P(dans(r.date).replace(/^d/, 'D'), /^[AD]/.test(dans(r.date)) ? 'proche' : 'd'), r && P([r.medecin, r.objet].filter((x, i, t) => x && t.indexOf(x) === i).join(', ')))]; }
 
 // --- Menu ---
-const MENU = [['jour', 'Aujourd\'hui', 'M3 11l9-8 9 8M5 9.5V21h14V9.5M10 21v-6h4v6'], ['stock', 'Stock', 'M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM8 7V3h8v4M12 11v6M9 14h6'], ['sang', 'Analyses', 'M12 3s7 7 7 11.5a7 7 0 0 1-14 0C5 10 12 3 12 3z'], ['rdv', 'RDV', 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 2v5M16 2v5'], ['docs', 'Documents', 'M6 3h8l4 4v14H6zM14 3v5h4M9 13h6M9 17h6'], ['pc', 'Mon PC', 'M7 20V5M3 9l4-4 4 4M17 4v15M13 15l4 4 4-4']];
+const MENU = [['jour', 'Aujourd\'hui', 'M3 11l9-8 9 8M5 9.5V21h14V9.5M10 21v-6h4v6'], ['rdv', 'RDV', 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 2v5M16 2v5'], ['sang', 'Analyses', 'M12 3s7 7 7 11.5a7 7 0 0 1-14 0C5 10 12 3 12 3z'], ['docs', 'Documents', 'M6 3h8l4 4v14H6zM14 3v5h4M9 13h6M9 17h6'], ['stock', 'Stock', 'M5 7h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zM8 7V3h8v4M12 11v6M9 14h6'], ['pc', 'Réglages', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5M9 14.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5']];
 for (const [id, nom, trace] of MENU) {
   const N = 'http://www.w3.org/2000/svg', s = document.createElementNS(N, 'svg'), t = document.createElementNS(N, 'path'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); t.setAttribute('d', trace); s.append(t);
   const b = E('button', '', s, nom); b.type = 'button'; b.dataset.page = id; b.onclick = () => { avis = ''; voir(id); }; $('menu').append(b);
