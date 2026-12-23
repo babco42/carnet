@@ -320,6 +320,10 @@ const SANG = /^\s*(prises?\s+de\s+sang|labo(ratoire)?\b|analyses?\s+(de\s+sang|s
 const labo = r => !r.heure && !r.lieu || /sang|labo|analyse|biolog/i.test(r.genre || '') || [r.genre, r.medecin, r.objet, r.lieu, r.heure ? '' : r.note].some(x => SANG.test(x || '')) || !/\b(dr|docteur|pr|professeur)\b/i.test(r.medecin || '') && /prise\s+de\s+sang|bilan\s+sanguin|\blabo(ratoire)?\b/i.test([r.genre, r.medecin, r.objet].join(' '));
 const rdvAVenir = () => D.rdv.filter(r => (r.date >= iso(new Date()) || D.exemple) && !labo(r));
 const PARENT = { lecture: 'docs', meds: 'stock', ig: 'rdv' };
+// Documents : trois onglets. Une ordonnance mixte est dans les deux premiers.
+const DOSSIERS = [['meds', 'Médicaments', 'Ordonnances de médicaments', 'Aucune ordonnance de médicaments.'], ['labo', 'Laboratoire', 'Ordonnances pour le laboratoire', 'Aucune ordonnance pour le laboratoire.'], ['resultats', 'Résultats', 'Comptes rendus d\'analyses', 'Aucun compte rendu d\'analyses.']];
+let dossier = DOSSIERS[0];
+const classe = d => (d.classe || (d.genre === 'resultat' ? 'resultats' : /prises?\s+de\s+sang|analyse|biolog|\blabo/i.test(d.detail || '') ? 'labo' : 'meds')).split(' ');   // sans classe : données d'un PC pas encore mis à jour
 const PAGES = {
   jour: ['Aujourd\'hui', () => long(iso(new Date())), () => {
     const j = jour(); if (!j) return [perime(), ...suivant()];
@@ -355,14 +359,15 @@ const PAGES = {
       rdvAVenir().length ? null : S('', P('Aucune consultation ni aucun examen à venir. Les prises de sang sont dans Analyses.')), anciennes(), pied()];
   }],
   ig: ['Immunoglobuline', () => { const n = notes.ig.filter(x => x.date >= iso(new Date())).length; return n ? n + ' à venir' : 'Aucune date à venir'; }, pageIg],
-  docs: ['Documents', () => 'Les 6 derniers mois', () => {
+  docs: ['Documents', () => dossier[2], () => {
     const l = D.documents || [], manque = fichiers().filter(f => !presents.has(f.id)).length;
-    const groupe = (g, t, vide) => { const x = l.filter(d => d.genre === g); return S('', E('h2', '', t), x.length ? x.map(d => {
+    const x = l.filter(d => classe(d).includes(dossier[0])), liste = S('', x.length ? x.map(d => {
       const b = E('button', 'doc', E('span', '', E('b', '', d.genre === 'resultat' ? d.titre + ' du ' + court(d.date) : d.titre), E('span', 'd', d.genre === 'resultat' ? d.detail : court(d.date) + (d.detail ? ', ' + d.detail : '')), d.ancien ? E('span', 'd', 'Plus ancienne, encore valable') : null), E('i', 'fleche'));
-      b.type = 'button'; b.onclick = () => { doc = d; voir('lecture'); }; return b; }) : P(vide, 'd')); };
+      b.type = 'button'; b.onclick = () => { doc = d; voir('lecture'); }; return b; }) : P(dossier[3], 'd'));
+    const choix = E('div', 'onglets', DOSSIERS.map(o => { const b = E('button', '', o[1]); b.type = 'button'; if (o === dossier) b.setAttribute('aria-current', 'true'); b.onclick = () => { dossier = o; voir('docs'); }; return b; }));
     if (!l.length) return [S('', E('h2', '', 'Aucun document'), P(D.exemple ? 'L\'exemple ne contient pas de document.' : 'Sur le PC, ouvrez Réglages, puis iPhone, et cochez l\'envoi des ordonnances et des comptes rendus.')), pied()];
-    return [manque && code ? S(docErreur ? 'attention' : '', P(docErreur || (manque > 1 ? manque + ' documents en cours de réception…' : '1 document en cours de réception…'), docErreur ? 'orange' : 'd')) : null,
-      groupe('ordonnance', 'Ordonnances', 'Aucune ordonnance jointe.'), groupe('resultat', 'Comptes rendus d\'analyses', 'Aucun compte rendu joint.'), pied()];
+    return [choix, manque && code ? S(docErreur ? 'attention' : '', P(docErreur || (manque > 1 ? manque + ' documents en cours de réception…' : '1 document en cours de réception…'), docErreur ? 'orange' : 'd')) : null,
+      liste, P('Les 6 derniers mois, et les ordonnances plus anciennes encore valables.', 'd'), pied()];
   }],
   lecture: [() => doc.genre === 'ordonnance' ? 'Ordonnance' : doc.titre, () => [doc.genre === 'ordonnance' ? doc.titre : doc.detail, court(doc.date)].filter(Boolean).join(', '), () => {
     const zone = E('div', 'pages'), info = P('Ouverture du document…', 'd'); page = 'lecture'; dessiner(zone, info);
