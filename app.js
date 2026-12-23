@@ -114,8 +114,14 @@ function pageIg() {
     S('', E('h2', '', 'Ajouter des dates'), E('div', 'deux', lz, iz), info, ajouter), contacts()];
 }
 // Prestataire (livraison) et intervenant (injection) : saisis dans Mon PC, repris sur chaque date et dans Google Agenda.
+// 0612345678 devient 06 12 34 56 78, et +33612345678 devient +33 6 12 34 56 78. Un autre numéro étranger reste tel quel.
+function numero(t) {
+  const n = t.replace(/[^\d+]/g, ''), paires = x => x.replace(/(\d\d)(?=\d)/g, '$1 ');
+  if (/^\+33\d/.test(n)) return ('+33 ' + n[3] + ' ' + paires(n.slice(4))).trim();
+  return /^0[1-9]\d{0,8}$/.test(n) ? paires(n) : t;
+}
 const CONTACTS = { livraison: ['presta', 'Prestataire'], injection: ['inter', 'Intervenant'] };
-const qui = type => { const c = notes[CONTACTS[type][0]] || {}; return { nom: (c.nom || '').trim(), tel: (c.tel || '').trim() }; };
+const qui = type => { const c = notes[CONTACTS[type][0]] || {}; return { nom: (c.nom || '').trim(), tel: numero((c.tel || '').trim()) }; };
 function contacts() {
   const l = Object.keys(CONTACTS).map(t => ({ role: CONTACTS[t][1], ...qui(t) }));
   if (!l.some(c => c.nom || c.tel)) return S('', E('h2', '', 'Contacts'), P('Prestataire et intervenant pas encore notés.', 'd'), bouton('Les noter dans Mon PC', '', () => { voir('pc'); $('presta-nom').scrollIntoView({ block: 'center' }); }));
@@ -124,8 +130,9 @@ function contacts() {
 }
 function reglageContacts() {
   const info = E('p', 'orange'); info.setAttribute('role', 'status');
-  const saisie = (t, cle, k, type, ex) => { const i = E('input', 'date'), l = E('label', '', t); i.type = type; i.id = l.htmlFor = cle + '-' + k; i.value = (notes[cle] || {})[k] || ''; i.placeholder = ex; i.maxLength = k === 'nom' ? 80 : 30; i.autocomplete = 'off';
-    i.oninput = () => { notes[cle] = { ...notes[cle], [k]: i.value }; info.textContent = ecrire(NOTES, notes) ? '' : 'Ce téléphone refuse de garder ce texte.'; }; return [l, i]; };
+  const saisie = (t, cle, k, type, ex) => { const i = E('input', 'date'), l = E('label', '', t); i.type = type; i.id = l.htmlFor = cle + '-' + k; i.value = k === 'tel' ? qui(cle === 'presta' ? 'livraison' : 'injection').tel : (notes[cle] || {})[k] || ''; i.placeholder = ex; i.maxLength = k === 'nom' ? 80 : 30; i.autocomplete = 'off';
+    if (k === 'tel') i.onblur = () => { i.value = numero(i.value.trim()); };
+    i.oninput = () => { if (k === 'tel' && i.selectionStart === i.value.length) i.value = numero(i.value); notes[cle] = { ...notes[cle], [k]: i.value }; info.textContent = ecrire(NOTES, notes) ? '' : 'Ce téléphone refuse de garder ce texte.'; }; return [l, i]; };
   const ligne = (cle, role) => { const [a, nom] = saisie(role, cle, 'nom', 'text', 'Nom'), [b, tel] = saisie('Téléphone', cle, 'tel', 'tel', '04 00 00 00 00'); tel.setAttribute('aria-label', 'Téléphone, ' + role);
     return E('div', 'deux saisies', E('div', '', a, nom), E('div', '', b, tel)); };
   return S('petit', E('h2', '', 'Contacts immunoglobuline'), ligne('presta', 'Prestataire'), ligne('inter', 'Intervenant'), info);
