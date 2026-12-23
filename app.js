@@ -57,7 +57,7 @@ const NOTES = 'suivi-notes', COCHES = 'suivi-pharmacie';
 const relire = (k, x) => { try { return Object.assign(x, JSON.parse(localStorage.getItem(k))); } catch (e) { return x; } };
 const ecrire = (k, x) => { try { localStorage.setItem(k, JSON.stringify(x)); return true; } catch (e) { return false; } };
 let notes = relire(NOTES, { fiche: '', questions: {}, ig: [] });
-const occupe = () => !!document.activeElement && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.type === 'date');   // ne pas redessiner la page pendant une saisie
+const occupe = () => !!document.activeElement && (document.activeElement.tagName === 'TEXTAREA' || document.activeElement.matches('input.date'));   // ne pas redessiner la page pendant une saisie
 let rang = 0;
 function champ(titre, valeur, exemple, garde) {
   const t = E('textarea', 'note'), l = E('label', '', titre), info = E('p', 'd'); t.id = l.htmlFor = 'note' + ++rang; t.rows = 3; t.value = valeur; t.placeholder = exemple;
@@ -90,7 +90,8 @@ function purger() {
 }
 // Ce qui diffère entre cette liste et le dernier envoi à Google Agenda.
 function aEnvoyer() {
-  const la = notes.envoye || []; return { ajouter: notes.ig.filter(x => !la.some(y => y.id === x.id)).sort(ordre), retirer: la.filter(y => !notes.ig.some(x => x.id === y.id)).sort(ordre) };
+  const la = notes.envoye || []; const a = iso(new Date()), plein = x => ({ ...x, ...qui(x.type) }), change = x => { const y = la.find(y => y.id === x.id), q = qui(x.type); return y && x.date >= a && ((y.nom || '') !== q.nom || (y.tel || '') !== q.tel); };
+  return { ajouter: notes.ig.filter(x => !la.some(y => y.id === x.id)).sort(ordre).map(plein), modifier: notes.ig.filter(change).sort(ordre).map(plein), retirer: la.filter(y => !notes.ig.some(x => x.id === y.id)).sort(ordre) };
 }
 const ligneIg = x => TYPES[x.type].toLowerCase() + ', ' + dit(date(x.date), { day: 'numeric', month: 'long' });
 function pageIg() {
@@ -98,7 +99,7 @@ function pageIg() {
   const a = iso(new Date()), redessine = () => { if (!ecrire(NOTES, notes)) igAvis = 'Ce téléphone refuse de garder ces dates.'; voir('ig', true); };
   const liste = [...notes.ig].sort(ordre), venir = liste.filter(x => x.date >= a);
   const carte = x => { const b = E('button', 'croix', '✕'); b.type = 'button'; b.setAttribute('aria-label', 'Supprimer : ' + ligneIg(x)); b.onclick = () => { notes.ig = notes.ig.filter(y => y !== x); retire = x; igAvis = ''; redessine(); };
-    return E('div', 'evt ' + x.type, E('div', '', E('b', '', long(x.date)), P(TYPES[x.type]), dans(x.date) && P(dans(x.date).replace(/^d/, 'D'), 'd')), b); };
+    return E('div', 'evt ' + x.type, E('div', '', E('b', '', long(x.date)), P(TYPES[x.type] + (qui(x.type).nom ? ', ' + qui(x.type).nom : '')), dans(x.date) && P(dans(x.date).replace(/^d/, 'D'), 'd')), b); };
   const saisie = (t, k) => { const i = E('input', 'date'), l = E('label', '', t); i.type = 'date'; i.id = l.htmlFor = 'ig-' + k; return [i, E('div', '', l, i)]; };
   const [li, lz] = saisie('Livraison', 'livraison'), [ii, iz] = saisie('Injection', 'injection'), info = P(igAvis || ' ', 'orange'); info.setAttribute('role', 'status'); igAvis = '';
   const ajouter = bouton('Ajouter', 'v', () => {
@@ -110,20 +111,41 @@ function pageIg() {
   const rendre = retire && bouton('Annuler', '', () => { notes.ig.push(retire); retire = null; redessine(); });
   return [onglets('ig'), retire && S('attention', P('Supprimé : ' + ligneIg(retire) + '.'), rendre), agenda(),
     ...(mois.length ? mois.map(m => E('div', 'mois', E('h2', '', nomMois(m)), venir.filter(x => x.date.startsWith(m)).map(carte))) : [P('Aucune date à venir.', 'd')]),
-    S('', E('h2', '', 'Ajouter des dates'), E('div', 'deux', lz, iz), info, ajouter)];
+    S('', E('h2', '', 'Ajouter des dates'), E('div', 'deux', lz, iz), info, ajouter), contacts()];
+}
+// Prestataire (livraison) et intervenant (injection) : saisis dans Mon PC, repris sur chaque date et dans Google Agenda.
+const CONTACTS = { livraison: ['presta', 'Prestataire'], injection: ['inter', 'Intervenant'] };
+const qui = type => { const c = notes[CONTACTS[type][0]] || {}; return { nom: (c.nom || '').trim(), tel: (c.tel || '').trim() }; };
+function contacts() {
+  const l = Object.keys(CONTACTS).map(t => ({ role: CONTACTS[t][1], ...qui(t) }));
+  if (!l.some(c => c.nom || c.tel)) return S('', E('h2', '', 'Contacts'), P('Prestataire et intervenant pas encore notés.', 'd'), bouton('Les noter dans Mon PC', '', () => { voir('pc'); $('presta-nom').scrollIntoView({ block: 'center' }); }));
+  return S('', E('h2', '', 'Contacts'), l.filter(c => c.nom || c.tel).map(c => { let a = null; const n = c.tel.replace(/[^\d+]/g, ''); if (n) { a = E('a', 'b appel', 'Appeler'); a.href = 'tel:' + n; a.setAttribute('aria-label', 'Appeler : ' + (c.nom || c.role)); }
+    return E('div', 'ligne contact', E('div', '', P(c.role, 'd'), P(c.nom, 'fortexte'), P(c.tel)), a); }));
+}
+function reglageContacts() {
+  const info = E('p', 'orange'); info.setAttribute('role', 'status');
+  const saisie = (t, cle, k, type, ex) => { const i = E('input', 'date'), l = E('label', '', t); i.type = type; i.id = l.htmlFor = cle + '-' + k; i.value = (notes[cle] || {})[k] || ''; i.placeholder = ex; i.maxLength = k === 'nom' ? 80 : 30; i.autocomplete = 'off';
+    i.oninput = () => { notes[cle] = { ...notes[cle], [k]: i.value }; info.textContent = ecrire(NOTES, notes) ? '' : 'Ce téléphone refuse de garder ce texte.'; }; return [l, i]; };
+  const ligne = (cle, role) => { const [a, nom] = saisie(role, cle, 'nom', 'text', 'Nom'), [b, tel] = saisie('Téléphone', cle, 'tel', 'tel', '04 00 00 00 00'); tel.setAttribute('aria-label', 'Téléphone, ' + role);
+    return E('div', 'deux saisies', E('div', '', a, nom), E('div', '', b, tel)); };
+  return S('petit', E('h2', '', 'Contacts immunoglobuline'), ligne('presta', 'Prestataire'), ligne('inter', 'Intervenant'), info);
 }
 let agAvis = '', saisiG = '';
 function agenda() {
-  if (!notes.google) return null; const { ajouter, retirer } = aEnvoyer(); if (!ajouter.length && !retirer.length) return P('Google Agenda est à jour.', 'd');
-  return S('attention', E('h2', '', 'Google Agenda'), ajouter.map(x => P('Ajouter : ' + ligneIg(x))), retirer.map(x => P('Retirer : ' + ligneIg(x))), P(agAvis, 'orange'), bouton(envoi ? 'Envoi en cours…' : 'Envoyer dans Google Agenda', 'v', envoyer));
+  if (!notes.google) return null; const { ajouter, modifier, retirer } = aEnvoyer(), nom = x => ligneIg(x) + (x.nom ? ', ' + x.nom : ''); if (!ajouter.length && !modifier.length && !retirer.length) return P('Google Agenda est à jour.', 'd');
+  return S('attention', E('h2', '', 'Google Agenda'), ajouter.map(x => P('Ajouter : ' + nom(x))), modifier.map(x => P('Mettre à jour : ' + nom(x))), retirer.map(x => P('Retirer : ' + ligneIg(x))), P(agAvis, 'orange'), bouton(envoi ? 'Envoi en cours…' : 'Envoyer dans Google Agenda', 'v', envoyer));
 }
 async function google(lien, contenu) {
-  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus');
+  const rep = await fetch(lien, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(contenu) }), x = await rep.json(); if (!x.ok) throw new Error('refus'); return x;
 }
 // Seuls partent les changements affichés, et seulement quand l'utilisateur touche le bouton.
 async function envoyer() {
-  if (envoi) return; envoi = true; agAvis = ''; voir('ig', true); const { ajouter, retirer } = aEnvoyer();
-  try { await google(notes.google, { ajouter, retirer }); notes.envoye = [...(notes.envoye || []).filter(y => !retirer.includes(y)), ...ajouter.map(x => ({ ...x }))]; ecrire(NOTES, notes); }
+  if (envoi) return; envoi = true; agAvis = ''; voir('ig', true); const { ajouter, modifier, retirer } = aEnvoyer();
+  try {
+    const faits = [...ajouter, ...modifier], x = await google(notes.google, { ajouter: faits, retirer });
+    if (!(x.version >= 2) && faits.some(y => y.nom || y.tel)) agAvis = 'Les dates sont parties, mais sans les contacts : le programme Google doit être mis à jour.';
+    else { notes.envoye = [...(notes.envoye || []).filter(y => !retirer.includes(y) && !faits.some(f => f.id === y.id)), ...faits]; ecrire(NOTES, notes); }
+  }
   catch (e) { agAvis = navigator.onLine ? 'Google Agenda n\'a pas répondu. Rien n\'est perdu, réessayez plus tard.' : 'Pas de connexion Internet. Réessayez plus tard.'; }
   envoi = false; if (page === 'ig' && !occupe()) voir('ig', true);
 }
@@ -194,9 +216,9 @@ async function chercher(c) {
 }
 async function miseAJour(force) {
   if (!code || enCours || (!force && Date.now() - dernier < 60000)) return;
-  enCours = true; const avant = D; if (page === 'pc') voir('pc', true);
+  enCours = true; const avant = D; if (page === 'pc' && !occupe()) voir('pc', true);
   const r = await chercher(code); enCours = false; suivi = r; if (!r) dernier = Date.now();
-  if (page === 'pc' || !r && D !== avant && page !== 'lecture' && !occupe()) voir(page, true);
+  if (!occupe() && (page === 'pc' || !r && D !== avant && page !== 'lecture')) voir(page, true);
   recevoirDocs();
 }
 async function relier(saisie) {
@@ -334,8 +356,8 @@ const PAGES = {
     const effacer = bouton(sur ? 'Toucher encore pour confirmer' : 'Effacer les données de cette application', 'r', () => { if (!sur) { sur = true; voir('pc', true); return; } try { localStorage.removeItem(CLE); for (const k of [LIEN, NOTES, COCHES]) localStorage.removeItem(k); } catch (e) {} notes = { fiche: '', questions: {}, ig: [] }; effacerDocs(); D = null; code = suivi = ''; avis = 'Données de cette application effacées.'; voir('pc'); });
     if (code) return [avis ? S('attention', P(avis, 'orange')) : null,
       S(suivi && !enCours ? 'attention' : 'fort', E('h2', '', enCours ? 'Vérification…' : suivi ? 'Pas de mise à jour' : 'À jour'), P(date), suivi && !enCours ? P(suivi, 'orange') : null, !enCours && !suivi && dernier ? P('Vérifié à ' + new Date(dernier).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', 'h')) : null),
-      S('', E('h2', '', 'Rien à faire'), P('L\'application se met à jour toute seule chaque fois que vous l\'ouvrez avec Internet. Sans Internet, elle montre les dernières données reçues.'), bouton('Vérifier maintenant', '', () => miseAJour(true))),
-      couleurs(), affichage(), notes.igMasque ? null : reglageGoogle(), S('', E('h2', '', 'En cas de besoin'), f, l, effacer, sauf)];
+      S('petit rien', E('div', '', E('h2', '', 'Rien à faire'), P('Mise à jour à chaque ouverture, avec Internet.')), bouton('Vérifier maintenant', 'mini', () => miseAJour(true))),
+      couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), notes.igMasque ? null : reglageGoogle(), S('', E('h2', '', 'En cas de besoin'), f, l, effacer, sauf)];
     const c = E('input', 'code'); c.type = 'text'; c.id = 'code'; c.value = saisi; c.autocomplete = 'off'; c.spellcheck = false; c.setAttribute('autocapitalize', 'characters'); c.setAttribute('autocorrect', 'off'); c.placeholder = 'XXXX XXXX XXXX XXXX XXXX XXXX'; c.oninput = () => { saisi = c.value; };
     const e = E('label', '', 'Code de liaison'); e.htmlFor = 'code';
     const b = bouton('Relier', 'v', async () => { saisi = await relier(c.value); });
@@ -343,18 +365,18 @@ const PAGES = {
       installe ? null : S('attention', E('h2', '', 'Installez d\'abord l\'icône'), P('Dans Safari : Partager, puis « Sur l\'écran d\'accueil », puis Ajouter. Ouvrez ensuite l\'application par son icône.')),
       S('', E('h2', '', 'Relier cet iPhone au PC'), P('Sur le PC, ouvrez Réglages, puis iPhone. Recopiez ici le code affiché.'), e, c, b),
       S('', E('h2', '', 'Sans liaison'), P(!D ? 'Aucune donnée dans ce téléphone.' : D.exemple ? 'Exemple avec des données inventées.' : date + '.'), f, l,
-        !D ? bouton('Essayer avec un exemple', '', async () => { try { recevoir(await (await fetch('exemple.json')).text(), true); } catch (e) { avis = 'L\'exemple n\'a pas pu être lu.'; voir('pc'); } }) : null, D ? effacer : null, D ? sauf : null), couleurs(), affichage(), notes.igMasque ? null : reglageGoogle()];
+        !D ? bouton('Essayer avec un exemple', '', async () => { try { recevoir(await (await fetch('exemple.json')).text(), true); } catch (e) { avis = 'L\'exemple n\'a pas pu être lu.'; voir('pc'); } }) : null, D ? effacer : null, D ? sauf : null), couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), notes.igMasque ? null : reglageGoogle()];
   }]
 };
-const couleurs = () => S('', E('h2', '', 'Couleur de l\'application'), E('div', 'teintes', Object.keys(TEINTES).map(id => {
-  const i = E('i', '', id === teinte ? '✓' : ''), b = E('button', 'teinte', i, TEINTES[id][0]); i.style.background = nuanceDe(id, '14705F'); i.setAttribute('aria-hidden', 'true');
+const couleurs = () => S('petit', E('h2', '', 'Couleur : ' + TEINTES[teinte][0].toLowerCase()), E('div', 'teintes', Object.keys(TEINTES).map(id => {
+  const i = E('i', '', id === teinte ? '✓' : ''), b = E('button', 'teinte', i); b.setAttribute('aria-label', TEINTES[id][0]); i.style.background = nuanceDe(id, '14705F'); i.setAttribute('aria-hidden', 'true');
   b.type = 'button'; b.setAttribute('aria-pressed', id === teinte); b.onclick = () => { teinte = id; try { localStorage.setItem(TEINTE, id); } catch (e) {} colorer(); voir('pc', true); }; return b; })));
 // Fonctions à montrer ou à masquer. Masquer n'efface rien.
 function affichage() {
   const c = E('input', 'case'), l = E('label', 'choix', c, E('span', '', 'Afficher Immunoglobuline dans RDV')), info = P(' ', 'd'); c.type = 'checkbox'; c.checked = !notes.igMasque; info.setAttribute('role', 'status');
-  const dire = () => { info.textContent = notes.igMasque ? 'Masqué. Vos dates sont conservées.' : 'Décochez pour masquer. Vos dates seront conservées.'; }; dire();
+  const dire = () => { info.textContent = notes.igMasque ? 'Masqué. Vos dates sont conservées.' : 'Masquer n\'efface pas vos dates.'; }; dire();
   c.onchange = () => { notes.igMasque = !c.checked; if (ecrire(NOTES, notes)) dire(); else info.textContent = 'Ce téléphone refuse de garder ce choix.'; };
-  return S('', E('h2', '', 'Affichage'), l, info);
+  return S('petit', E('h2', '', 'Affichage'), l, info);
 }
 let sur = false;   // effacement : un premier toucher demande confirmation
 function suivant() { const r = rdvAVenir()[0]; return [S('', P('Prochain rendez-vous', 'd'), E('h2', '', r ? long(r.date) + (r.heure ? ' à ' + heure(r.heure) : '') : 'Aucun noté'), r && dans(r.date) && P(dans(r.date).replace(/^d/, 'D'), /^[AD]/.test(dans(r.date)) ? 'proche' : 'd'), r && P([r.medecin, r.objet].filter((x, i, t) => x && t.indexOf(x) === i).join(', ')))]; }
@@ -366,7 +388,7 @@ for (const [id, nom, trace] of MENU) {
   const b = E('button', '', s, nom); b.type = 'button'; b.dataset.page = id; b.onclick = () => { avis = ''; voir(id); }; $('menu').append(b);
 }
 function voir(p, garderSur) {
-  if (!garderSur) sur = false; page = p; if (p !== 'lecture') { tour++; partage = []; } const [titre, sous, corps] = PAGES[p];
+  if (!garderSur) sur = false; page = p; $('page').dataset.page = p; if (p !== 'lecture') { tour++; partage = []; } const [titre, sous, corps] = PAGES[p];
   const pret = D || p === 'pc'; $('titre').textContent = pret ? (typeof titre === 'function' ? titre() : titre) : 'Mon suivi santé'; $('sous').textContent = pret ? sous() : '';
   $('page').replaceChildren(...(pret ? corps() : vide()).filter(Boolean));
   for (const b of $('menu').children) if (b.dataset.page === (PARENT[p] || p)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
