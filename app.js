@@ -1,6 +1,6 @@
 // Mon suivi santé pour iPhone : affiche le fichier « Pour iPhone.json » préparé par le programme du PC.
 // Le PC dépose ce fichier en ligne, chiffré. L'application le reprend à chaque ouverture et le déchiffre ici, avec le code de liaison.
-// Rien n'est envoyé depuis ce téléphone, sauf les dates d'immunoglobuline vers Google Agenda, à la demande. Cet agenda est relu à l'ouverture. Rien n'est recalculé, sauf le choix du jour affiché.
+// Rien n'est envoyé depuis ce téléphone, sauf les scans pour le PC (chiffrés ici, avec le code de liaison) et les dates d'immunoglobuline vers Google Agenda, à la demande. Cet agenda est relu à l'ouverture. Rien n'est recalculé, sauf le choix du jour affiché.
 'use strict';
 const CLE = 'suivi-sante', LIEN = 'suivi-liaison';
 const DEPOT = 'https://raw.githubusercontent.com/babco42/carnet-donnees/main/', SOURCE = DEPOT + 'donnees.txt';
@@ -171,12 +171,12 @@ async function envoyer() {
   envoi = false; if (page === 'ig' && !occupe()) voir('ig', true);
 }
 function reglageGoogle() {
-  if (notes.google) return S('', E('h2', '', 'Google Agenda'), P('Relié. Vos dates d\'immunoglobuline sont partagées avec le PC. Elles partent quand vous touchez « Envoyer ».'), bouton('Couper la liaison', 'r', () => { delete notes.google; notes.envoye = []; ecrire(NOTES, notes); voir('pc', true); }));
+  if (notes.google) return S('', E('h2', '', 'Google'), P('Relié. Il sert aux scans pour le PC, chiffrés, et aux dates d\'immunoglobuline.'), bouton('Couper la liaison', 'r', () => { delete notes.google; notes.envoye = []; ecrire(NOTES, notes); voir('pc', true); }));
   const c = E('input', 'date'), l = E('label', '', 'Lien donné par Google'), info = P(' ', 'orange'); c.type = 'text'; c.id = l.htmlFor = 'lien-google'; c.value = saisiG; c.autocomplete = 'off'; c.spellcheck = false; c.setAttribute('autocapitalize', 'none'); c.setAttribute('autocorrect', 'off'); c.placeholder = 'https://script.google.com/…'; c.oninput = () => { saisiG = c.value; }; info.setAttribute('role', 'status');
-  return S('', E('h2', '', 'Google Agenda'), P('Pour y copier vos dates d\'immunoglobuline.'), l, c, info, bouton('Relier à Google', '', async () => {
+  return S('', E('h2', '', 'Google'), P('Pour envoyer vos scans au PC, et copier vos dates d\'immunoglobuline dans l\'agenda.'), l, c, info, bouton('Relier à Google', '', async () => {
     const x = c.value.trim(); if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/.test(x)) { info.textContent = 'Ce lien n\'est pas le bon. Il commence par https://script.google.com et finit par /exec.'; return; }
     info.textContent = 'Vérification…'; try { await google(x, { test: true }); } catch (e) { info.textContent = 'Google ne répond pas à ce lien. Vérifiez que l\'accès est réglé sur « Tout le monde ».'; return; }
-    notes.google = x; saisiG = ''; ecrire(NOTES, notes); voir('pc', true); }));
+    notes.google = x; saisiG = ''; ecrire(NOTES, notes); voir('pc', true); envoyerScans(true); }));
 }
 // Pharmacie : boîtes à cocher au comptoir. Les coches s'effacent le lendemain.
 function boites(lignes) {
@@ -249,12 +249,12 @@ async function relier(saisie) {
   if (r) { avis = r; voir('pc', true); return saisie; }
   code = c; suivi = ''; dernier = Date.now(); avis = ''; try { localStorage.setItem(LIEN, c); } catch (e) {}
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  voir('pc'); recevoirDocs(); return '';
+  voir('pc'); recevoirDocs(); envoyerScans(true); return '';
 }
 // --- Documents : déchiffrés à l'arrivée et gardés dans ce téléphone, pour les lire sans Internet ---
 let presents = new Set(), recus = false, docErreur = '';
-const base = () => new Promise((ok, ko) => { const q = indexedDB.open('suivi-docs', 1); q.onupgradeneeded = () => q.result.createObjectStore('f'); q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error); });
-async function magasin(mode, f) { const b = await base(); try { return await new Promise((ok, ko) => { const t = b.transaction('f', mode), q = f(t.objectStore('f')); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => ko(t.error); }); } finally { b.close(); } }
+const base = nom => new Promise((ok, ko) => { const q = indexedDB.open(nom, 1); q.onupgradeneeded = () => q.result.createObjectStore('f'); q.onsuccess = () => ok(q.result); q.onerror = () => ko(q.error); });
+async function magasin(mode, f, nom = 'suivi-docs') { const b = await base(nom); try { return await new Promise((ok, ko) => { const t = b.transaction('f', mode), q = f(t.objectStore('f')); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => ko(t.error); }); } finally { b.close(); } }
 const fichiers = () => D && D.documents ? D.documents.flatMap(d => d.fichiers) : [];
 async function nomEnLigne(id) {
   const enc = new TextEncoder(), k = await crypto.subtle.importKey('raw', enc.encode(code), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -274,6 +274,85 @@ async function recevoirDocs() {
   recus = false; if (page === 'docs') voir('docs', true);
 }
 const effacerDocs = () => { presents = new Set(); magasin('readwrite', s => s.clear()).catch(() => {}); };
+
+// --- Scans pour le PC : gardés dans ce téléphone, puis déposés chiffrés dans un dossier temporaire de Google Drive. Le PC les prend et vide le dossier ---
+const SCANS = 'suivi-scans', LARGEUR = 2400, MAX_PDF = 10 * 1048576, MAX_PAGES = 12;
+let scans = [], brouillon = null, scanAvis = '', envoiScans = false, luScans = 0, prepare = false;
+const enScans = (mode, f) => magasin(mode, f, SCANS);
+const relireScans = async () => { scans = (await enScans('readonly', s => s.getAll())).map(({ pages, ...m }) => ({ ...m, n: pages.length })).sort((a, b) => a.cree < b.cree ? -1 : 1); };
+const montrerScans = () => { if (page === 'docs') voir('docs', true); };
+const b64 = o => { let t = ''; for (let i = 0; i < o.length; i += 32768) t += String.fromCharCode(...o.subarray(i, i + 32768)); return btoa(t); };
+const hexa = n => [...crypto.getRandomValues(new Uint8Array(n))].map(x => x.toString(16).padStart(2, '0')).join('');
+// L'inverse de « ouvrir » : même format que sur le PC.
+async function fermer(clair, code) {
+  const enc = new TextEncoder(), sel = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(16));
+  const cle = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const k = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-1', salt: sel, iterations: 10000 }, cle, 512));
+  const aes = await crypto.subtle.importKey('raw', k.slice(0, 32), 'AES-CBC', false, ['encrypt']), corps = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv }, aes, clair));
+  const tout = new Uint8Array(35 + corps.length); tout.set(enc.encode('SS1')); tout.set(sel, 3); tout.set(iv, 19); tout.set(corps, 35);
+  const sceau = await crypto.subtle.importKey('raw', k.slice(32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), h = new Uint8Array(await crypto.subtle.sign('HMAC', sceau, tout));
+  const fin = new Uint8Array(tout.length + 32); fin.set(tout); fin.set(h, tout.length); return fin;
+}
+// Une photo est redressée et réduite : assez nette pour être lue par le PC, assez légère pour partir vite.
+async function enPage(f) {
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) { if (f.size > MAX_PDF) throw new Error('Ce PDF est trop lourd (10 Mo au plus).'); return { type: 'application/pdf', octets: await f.arrayBuffer() }; }
+  const im = new Image(), u = URL.createObjectURL(f);
+  try {
+    im.src = u; try { await im.decode(); } catch (e) { throw new Error('Ce fichier n\'est ni une photo ni un PDF lisible.'); }
+    const k = Math.min(1, LARGEUR / Math.max(im.naturalWidth, im.naturalHeight)), c = E('canvas'); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+    const b = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .82)); c.width = c.height = 0; if (!b) throw new Error('Cette photo n\'a pas pu être préparée. Reprenez-la.');
+    return { type: 'image/jpeg', octets: await b.arrayBuffer() };
+  } finally { URL.revokeObjectURL(u); }
+}
+// Un seul sélecteur, hors de la page : elle peut être redessinée pendant que l'appareil photo est ouvert.
+const viseur = E('input'); viseur.type = 'file'; viseur.id = 'viseur'; viseur.accept = 'image/*,application/pdf'; viseur.multiple = true; viseur.tabIndex = -1; viseur.setAttribute('aria-hidden', 'true'); document.body.append(viseur);
+viseur.onchange = async () => {
+  const l = [...viseur.files]; viseur.value = ''; if (!l.length || prepare) return; prepare = true; scanAvis = ''; montrerScans(); const pages = brouillon || [];
+  try { for (const f of l) { if (pages.length >= MAX_PAGES) throw new Error(MAX_PAGES + ' pages au plus par document.'); pages.push(await enPage(f)); } } catch (e) { scanAvis = e.message; }
+  prepare = false; brouillon = pages.length ? pages : null; montrerScans();
+};
+const viser = () => { if (!prepare) viseur.click(); };
+async function garderScan() {
+  if (!brouillon || prepare) return; prepare = true; const d = new Date(), cree = iso(d) + 'T' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), k = cree + '-' + hexa(4);
+  try { await enScans('readwrite', s => s.put({ k, cree, pages: brouillon, etat: 'attente' }, k)); brouillon = null; scanAvis = ''; await relireScans(); }
+  catch (e) { scanAvis = 'Ce téléphone refuse de garder ce scan. Libérez un peu de place, puis réessayez.'; }
+  prepare = false; montrerScans(); envoyerScans(true);
+}
+async function envoyerScans(force) {
+  if (envoiScans || !scans.length || !code || !notes.google || !navigator.onLine || !force && Date.now() - luScans < 30000) return;
+  envoiScans = true; scanAvis = ''; montrerScans(); const c = code, lien = notes.google;
+  try {
+    const cle = await nomEnLigne('cle des scans');
+    for (const m of scans) {
+      const x = await enScans('readonly', s => s.get(m.k)); if (!x) continue;
+      if (x.nom && x.cle !== cle) { if (x.etat === 'envoye') await google(lien, { effacer: [x.nom] }); x.nom = ''; x.etat = 'attente'; }   // le code a changé : le PC ne pourrait plus lire l'ancien envoi
+      if (x.etat === 'envoye') continue;
+      if (!x.nom) { x.nom = 's-' + hexa(16); x.cle = cle; await enScans('readwrite', s => s.put(x, m.k)); }   // nom gardé avant l'envoi : un nouvel essai ne fait pas de doublon
+      const clair = new TextEncoder().encode(JSON.stringify({ v: 1, cree: x.cree, pages: x.pages.map(p => ({ type: p.type, data: b64(new Uint8Array(p.octets)) })) }));
+      await google(lien, { deposer: { nom: x.nom, donnees: b64(await fermer(clair, c)) } });
+      x.etat = 'envoye'; await enScans('readwrite', s => s.put(x, m.k)); await relireScans(); montrerScans();
+    }
+    // Ce qui n'est plus dans le dossier temporaire a été reçu par le PC.
+    const la = (await google(lien, { liste: true })).scans; luScans = Date.now();
+    if (Array.isArray(la)) for (const m of scans) if (m.etat === 'envoye' && !la.includes(m.nom)) await enScans('readwrite', s => s.delete(m.k));
+  } catch (e) { scanAvis = e.message === 'refus' ? 'Google a refusé l\'envoi. Remplacez le petit programme Google par la nouvelle version.' : 'L\'envoi n\'a pas abouti. Vos scans sont gardés, il reprendra à la prochaine ouverture.'; }
+  try { await relireScans(); } catch (e) {}
+  envoiScans = false; montrerScans();
+}
+function zoneScans() {
+  const alerte = P(scanAvis, 'orange'), bloc = [];
+  if (prepare) bloc.push(P('Préparation…', 'd'));
+  else if (brouillon) bloc.push(S('attention', E('h2', '', 'Nouveau scan, ' + brouillon.length + (brouillon.length > 1 ? ' pages' : ' page')),
+    E('div', 'vues', brouillon.map((p, i) => { if (p.type === 'application/pdf') return E('span', 'vue', 'PDF'); const im = E('img', 'vue'); im.alt = 'Page ' + (i + 1); im.src = URL.createObjectURL(new Blob([p.octets], { type: p.type })); im.onload = () => URL.revokeObjectURL(im.src); return im; })),
+    P('Le texte est-il net et entier ?'), alerte, bouton('Garder ce scan', 'v', garderScan), E('div', 'deux', bouton('Ajouter une page', '', viser), bouton('Annuler', 'r', () => { brouillon = null; scanAvis = ''; voir('docs', true); }))));
+  else bloc.push(E('div', '', bouton('Scanner un document', 'v', viser), P('Convocation, ordonnance ou autre, pour le PC.', 'd')), scans.length ? null : alerte);
+  if (scans.length) bloc.push(S('attention', E('h2', '', scans.length + (scans.length > 1 ? ' scans' : ' scan') + ' en attente du PC'),
+    scans.map(m => E('div', 'ligne', E('b', '', 'Scan du ' + dit(date(m.cree.slice(0, 10)), { day: 'numeric', month: 'long' }) + ' à ' + heure(m.cree.slice(11)) + ', ' + m.n + (m.n > 1 ? ' pages' : ' page')), P(m.etat === 'envoye' ? 'Envoyé. Le PC le prendra à l\'ouverture du programme.' : envoiScans ? 'Envoi en cours…' : navigator.onLine ? 'Pas encore envoyé' : 'Attend Internet', 'd'))),
+    brouillon ? null : alerte, !code || !notes.google ? P('Gardé ici. Pour l\'envoyer, ouvrez Réglages et reliez ' + (!code ? 'cet iPhone au PC.' : 'Google.'), 'orange') : scans.some(m => m.etat !== 'envoye') && !envoiScans && navigator.onLine ? bouton('Envoyer maintenant', '', () => envoyerScans(true)) : null));
+  return bloc;
+}
+addEventListener('online', () => envoyerScans(true));
 
 // --- Lecture d'un document ---
 let doc = null, tour = 0, partage = [];
@@ -365,8 +444,8 @@ const PAGES = {
       const b = E('button', 'doc', E('span', '', E('b', '', d.genre === 'resultat' ? d.titre + ' du ' + court(d.date) : d.titre), E('span', 'd', d.genre === 'resultat' ? d.detail : court(d.date) + (d.detail ? ', ' + d.detail : '')), d.ancien ? E('span', 'd', 'Plus ancienne, encore valable') : null), E('i', 'fleche'));
       b.type = 'button'; b.onclick = () => { doc = d; voir('lecture'); }; return b; }) : P(dossier[3], 'd'));
     const choix = E('div', 'onglets', DOSSIERS.map(o => { const b = E('button', '', o[1]); b.type = 'button'; if (o === dossier) b.setAttribute('aria-current', 'true'); b.onclick = () => { dossier = o; voir('docs'); }; return b; }));
-    if (!l.length) return [S('', E('h2', '', 'Aucun document'), P(D.exemple ? 'L\'exemple ne contient pas de document.' : 'Sur le PC, ouvrez Réglages, puis iPhone, et cochez l\'envoi des ordonnances et des comptes rendus.')), pied()];
-    return [choix, manque && code ? S(docErreur ? 'attention' : '', P(docErreur || (manque > 1 ? manque + ' documents en cours de réception…' : '1 document en cours de réception…'), docErreur ? 'orange' : 'd')) : null,
+    if (!l.length) return [...zoneScans(), S('', E('h2', '', 'Aucun document'), P(D.exemple ? 'L\'exemple ne contient pas de document.' : 'Sur le PC, ouvrez Réglages, puis iPhone, et cochez l\'envoi des ordonnances et des comptes rendus.')), pied()];
+    return [...zoneScans(), choix, manque && code ? S(docErreur ? 'attention' : '', P(docErreur || (manque > 1 ? manque + ' documents en cours de réception…' : '1 document en cours de réception…'), docErreur ? 'orange' : 'd')) : null,
       liste, P('Les 6 derniers mois, et les ordonnances plus anciennes encore valables.', 'd'), pied()];
   }],
   lecture: [() => doc.genre === 'ordonnance' ? 'Ordonnance' : doc.titre, () => [doc.genre === 'ordonnance' ? doc.titre : doc.detail, court(doc.date)].filter(Boolean).join(', '), () => {
@@ -374,16 +453,16 @@ const PAGES = {
     return [bouton('Retour', '', () => voir('docs')), zone, info, bouton('Partager ou imprimer', '', partager)];
   }],
   pc: ['Réglages', () => code ? 'Mise à jour automatique' : 'Recevoir les données du programme', () => {
-    const f = E('input'); f.type = 'file'; f.id = 'fichier'; f.onchange = async () => { const x = f.files[0]; if (x) recevoir(await x.text(), false); };
-    const l = E('label', 'b', 'Charger un fichier à la main'); l.htmlFor = 'fichier';
+    const f = E('input'); f.type = 'file'; f.id = 'fichier'; f.onchange = async () => { const x = f.files[0]; f.value = ''; if (!x) return; if (/^image\/|pdf$/.test(x.type)) { avis = 'Ceci est une photo ou un document. Pour l\'envoyer au PC : page Documents, « Scanner un document ».'; voir('pc'); return; } recevoir(await x.text(), false); };
+    const l = E('label', 'b', 'Charger le fichier du PC'); l.htmlFor = 'fichier';
     const installe = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
     const date = D && !D.exemple ? 'Données du PC du ' + court(D.cree.slice(0, 10)) + ' à ' + D.cree.slice(11).replace(':', 'h') : '';
     const sauf = P('Vos photos, contacts et autres applications ne sont pas touchés.', 'd');
-    const effacer = bouton(sur ? 'Toucher encore pour confirmer' : 'Effacer les données de cette application', 'r', () => { if (!sur) { sur = true; voir('pc', true); return; } try { localStorage.removeItem(CLE); for (const k of [LIEN, NOTES, COCHES]) localStorage.removeItem(k); } catch (e) {} notes = { fiche: '', questions: {}, ig: [] }; effacerDocs(); D = null; code = suivi = ''; avis = 'Données de cette application effacées.'; voir('pc'); });
+    const effacer = bouton(sur ? (scans.length ? 'Toucher encore : scans en attente perdus' : 'Toucher encore pour confirmer') : 'Effacer les données de cette application', 'r', () => { if (!sur) { sur = true; voir('pc', true); return; } try { localStorage.removeItem(CLE); for (const k of [LIEN, NOTES, COCHES]) localStorage.removeItem(k); } catch (e) {} notes = { fiche: '', questions: {}, ig: [] }; effacerDocs(); brouillon = null; scans = []; enScans('readwrite', s => s.clear()).catch(() => {}); D = null; code = suivi = ''; avis = 'Données de cette application effacées.'; voir('pc'); });
     if (code) return [avis ? S('attention', P(avis, 'orange')) : null,
       S(suivi && !enCours ? 'attention' : 'fort', E('h2', '', enCours ? 'Vérification…' : suivi ? 'Pas de mise à jour' : 'À jour'), P(date), suivi && !enCours ? P(suivi, 'orange') : null, !enCours && !suivi && dernier ? P('Vérifié à ' + new Date(dernier).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', 'h')) : null),
       S('petit rien', E('div', '', E('h2', '', 'Rien à faire'), P('Mise à jour à chaque ouverture, avec Internet.')), bouton('Vérifier maintenant', 'mini', () => miseAJour(true))),
-      couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), notes.igMasque ? null : reglageGoogle(), S('', E('h2', '', 'En cas de besoin'), f, l, effacer, sauf)];
+      couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), reglageGoogle(), S('', E('h2', '', 'En cas de besoin'), f, l, effacer, sauf)];
     const c = E('input', 'code'); c.type = 'text'; c.id = 'code'; c.value = saisi; c.autocomplete = 'off'; c.spellcheck = false; c.setAttribute('autocapitalize', 'characters'); c.setAttribute('autocorrect', 'off'); c.placeholder = 'XXXX XXXX XXXX XXXX XXXX XXXX'; c.oninput = () => { saisi = c.value; };
     const e = E('label', '', 'Code de liaison'); e.htmlFor = 'code';
     const b = bouton('Relier', 'v', async () => { saisi = await relier(c.value); });
@@ -391,7 +470,7 @@ const PAGES = {
       installe ? null : S('attention', E('h2', '', 'Installez d\'abord l\'icône'), P('Dans Safari : Partager, puis « Sur l\'écran d\'accueil », puis Ajouter. Ouvrez ensuite l\'application par son icône.')),
       S('', E('h2', '', 'Relier cet iPhone au PC'), P('Sur le PC, ouvrez Réglages, puis iPhone. Recopiez ici le code affiché.'), e, c, b),
       S('', E('h2', '', 'Sans liaison'), P(!D ? 'Aucune donnée dans ce téléphone.' : D.exemple ? 'Exemple avec des données inventées.' : date + '.'), f, l,
-        !D ? bouton('Essayer avec un exemple', '', async () => { try { recevoir(await (await fetch('exemple.json')).text(), true); } catch (e) { avis = 'L\'exemple n\'a pas pu être lu.'; voir('pc'); } }) : null, D ? effacer : null, D ? sauf : null), couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), notes.igMasque ? null : reglageGoogle()];
+        !D ? bouton('Essayer avec un exemple', '', async () => { try { recevoir(await (await fetch('exemple.json')).text(), true); } catch (e) { avis = 'L\'exemple n\'a pas pu être lu.'; voir('pc'); } }) : null, D ? effacer : null, D ? sauf : null), couleurs(), affichage(), notes.igMasque ? null : reglageContacts(), reglageGoogle()];
   }]
 };
 const couleurs = () => S('petit', E('h2', '', 'Couleur : ' + TEINTES[teinte][0].toLowerCase()), E('div', 'teintes', Object.keys(TEINTES).map(id => {
@@ -435,10 +514,11 @@ document.addEventListener('touchend', e => {
 }, { passive: true });
 
 D = lire(); voir('jour'); lireGoogle(); if (code) miseAJour(false); else recevoirDocs();
+relireScans().then(() => { montrerScans(); envoyerScans(false); }).catch(() => {});
 let vu = iso(new Date());   // au réveil du téléphone, passer au bon jour
-document.addEventListener('visibilitychange', () => { const a = iso(new Date()); if (document.hidden) return; if (a !== vu) { vu = a; if (page !== 'lecture' && !occupe()) voir(page, true); } miseAJour(false); lireGoogle(); });
+document.addEventListener('visibilitychange', () => { const a = iso(new Date()); if (document.hidden) return; if (a !== vu) { vu = a; if (page !== 'lecture' && !occupe()) voir(page, true); } miseAJour(false); lireGoogle(); envoyerScans(false); });
 if ('serviceWorker' in navigator) {
   const avait = !!navigator.serviceWorker.controller; let fait = false;   // nouvelle version de l'application : la montrer tout de suite, sauf pendant une saisie
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (avait && !fait && !saisi && !occupe()) { fait = true; if (page !== 'lecture') location.reload(); } });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (avait && !fait && !saisi && !brouillon && !prepare && !occupe()) { fait = true; if (page !== 'lecture') location.reload(); } });
   navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
 }
